@@ -89,7 +89,10 @@ class LogTextEdit(QTextEdit):
     def _sync_to_viewer(self):
         """Sync content to log viewer."""
         if self.sync_callback:
-            QTimer.singleShot(0, lambda: self.sync_callback())
+            try:
+                QTimer.singleShot(0, self.sync_callback)
+            except Exception as e:
+                print(f"Error in _sync_to_viewer: {e}")
 
 
 class MainWindow(QMainWindow):
@@ -131,6 +134,11 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.tab_check, "Kiểm Tra Đơn")
         self.tabs.addTab(self.tab_proxy, "Cấu Hình Proxy")
         self.tabs.addTab(self.tab_log, "Nhật Ký")
+        
+        # Setup log sync callback after all tabs are created
+        if hasattr(self, 'log_output') and hasattr(self, 'log_viewer'):
+            self.log_output.sync_callback = self.sync_log_to_viewer
+            print("Log sync callback set up")
         
         self.tabs.currentChanged.connect(self.on_tab_changed)
         
@@ -203,6 +211,8 @@ class MainWindow(QMainWindow):
         log_group = QGroupBox("Thống Kê & Log")
         log_layout = QVBoxLayout()
         
+        # Create log output with sync callback to log viewer
+        # Note: sync_callback will be set after log_viewer is created
         self.log_output = LogTextEdit()
         self.log_output.setReadOnly(True)
         self.log_output.setFont(QFont("Consolas", 9))
@@ -564,6 +574,7 @@ class MainWindow(QMainWindow):
     def sync_log_to_viewer(self):
         """Sync log content to log viewer tab."""
         if not hasattr(self, 'log_viewer'):
+            print("sync_log_to_viewer: log_viewer not found")
             return
         
         try:
@@ -571,6 +582,7 @@ class MainWindow(QMainWindow):
             if hasattr(self, 'log_output'):
                 # Copy content from log_output to log_viewer
                 log_content = self.log_output.toPlainText()
+                print(f"sync_log_to_viewer: log_content length = {len(log_content)}")
                 self.log_viewer.setPlainText(log_content)
                 
                 # Auto scroll if enabled
@@ -584,6 +596,8 @@ class MainWindow(QMainWindow):
                     self.log_count_label.setText(f"Số dòng: {line_count}")
         except Exception as e:
             print(f"Error syncing log: {e}")
+            import traceback
+            traceback.print_exc()
     
     def on_common_password_changed(self, state):
         """Handle common password checkbox change."""
@@ -661,19 +675,24 @@ class MainWindow(QMainWindow):
         
         # Check password settings
         if self.use_common_password_check.isChecked():
-            if not self.common_password_input.text().strip():
-                QMessageBox.warning(self, "Lỗi", "Vui lòng nhập mật khẩu chung!")
+            password = self.common_password_input.text().strip()
+            if not password:
+                QMessageBox.warning(self, "Lỗi Validation", "Vui lòng nhập mật khẩu chung!")
+                return
+            if len(password) < 8:
+                QMessageBox.warning(self, "Lỗi Validation", "Mật khẩu phải có ít nhất 8 ký tự!")
                 return
         
         # Start batch creation
         self.is_running = True
         self.start_button.setEnabled(False)
         self.stop_button.setEnabled(True)
-        self.results = []
+        # Don't reset results here - keep existing results and append new ones
+        # self.results = []  # Commented out to preserve existing results
         self.expected_total = quantity
         
-        # Save session when starting
-        self.save_session_to_file()
+        # Don't save empty session when starting - wait until results are added
+        # self.save_session_to_file()  # Commented out to avoid overwriting with empty results
         
         # Clear and setup log
         self.log_output.clear()
@@ -749,42 +768,87 @@ class MainWindow(QMainWindow):
     def _update_ui_after_task(self, result: Dict, index: int, total: int, email: str, password: str):
         """Update UI after task completion (called from main thread)."""
         try:
-            print(f"Updating UI for index {index}, result success: {result.get('success')}, message: {result.get('message')}")
+            print(f"[_update_ui_after_task] Starting for index {index}, email: {email}, success: {result.get('success')}")
             
-            # Log registering
+            # Log registering - MUST be called first
             if hasattr(self, 'log_output'):
+                print(f"[_update_ui_after_task] Logging registering for {email}")
                 self.log_output.log_registering(index, total, email)
+                # Force sync immediately
+                if hasattr(self, 'sync_log_to_viewer'):
+                    self.sync_log_to_viewer()
+            else:
+                print(f"[_update_ui_after_task] WARNING: log_output not found!")
             
             if result.get("success"):
+                print(f"[_update_ui_after_task] Task succeeded for {email}")
                 if hasattr(self, 'log_output'):
                     self.log_output.log_success(password)
-                self.results.append({
+                    # Force sync immediately
+                    if hasattr(self, 'sync_log_to_viewer'):
+                        self.sync_log_to_viewer()
+                
+                # Add to results
+                result_item = {
                     "index": index,
                     "email": email,
                     "password": password,
                     "status": "success"
-                })
-                print(f"Added success result for {email}")
+                }
+                self.results.append(result_item)
+                print(f"[_update_ui_after_task] Added success result for {email}, total results now: {len(self.results)}")
+                # Save session after each successful result
+                QTimer.singleShot(100, self.save_session_to_file)
             else:
                 reason = result.get("message", "Lỗi Proxy/Verify")
+                print(f"[_update_ui_after_task] Task failed for {email}: {reason}")
+                
+                # Show validation error in message box if it's a validation error
+                if "phải có" in reason or "bắt buộc" in reason or "không hợp lệ" in reason or "Validation" in reason:
+                    QMessageBox.warning(
+                        self, 
+                        "Lỗi Validation", 
+                        f"Tài khoản {email}:\n{reason}"
+                    )
+                
                 if hasattr(self, 'log_output'):
                     self.log_output.log_failed(reason)
-                self.results.append({
+                    # Force sync immediately
+                    if hasattr(self, 'sync_log_to_viewer'):
+                        self.sync_log_to_viewer()
+                
+                # Add to results
+                result_item = {
                     "index": index,
                     "email": email,
                     "password": "",
                     "status": "failed",
                     "error": reason
-                })
-                print(f"Added failed result for {email}: {reason}")
+                }
+                self.results.append(result_item)
+                print(f"[_update_ui_after_task] Added failed result for {email}, total results now: {len(self.results)}")
+                # Save session after each failed result too
+                QTimer.singleShot(100, self.save_session_to_file)
             
             # Update progress
             completed = len([r for r in self.results if r.get("status") == "success"])
             progress = int((len(self.results) / total) * 100) if total > 0 else 0
             if hasattr(self, 'progress_bar'):
                 self.progress_bar.setValue(progress)
+                print(f"[_update_ui_after_task] Progress updated: {progress}%")
             
-            print(f"Progress: {len(self.results)}/{total} results, {completed} successful")
+            # Force sync log to viewer immediately
+            if hasattr(self, 'sync_log_to_viewer'):
+                QTimer.singleShot(0, self.sync_log_to_viewer)
+            
+            # Update accounts table immediately (call directly, not via timer)
+            if hasattr(self, 'load_accounts_to_table'):
+                print(f"[_update_ui_after_task] Loading accounts to table, results count: {len(self.results)}")
+                self.load_accounts_to_table()
+            else:
+                print(f"[_update_ui_after_task] WARNING: load_accounts_to_table not found!")
+            
+            print(f"[_update_ui_after_task] Completed for index {index}, Progress: {len(self.results)}/{total} results, {completed} successful")
             
             # Check if all done - use a timer to check periodically
             # Use a proper closure to avoid lambda issues
@@ -792,7 +856,7 @@ class MainWindow(QMainWindow):
                 self._check_all_tasks_done(total, completed)
             QTimer.singleShot(200, check_done)
         except Exception as e:
-            print(f"Error updating UI: {e}")
+            print(f"[_update_ui_after_task] ERROR: {e}")
             import traceback
             traceback.print_exc()
     
@@ -948,6 +1012,10 @@ class MainWindow(QMainWindow):
         if index == 1:  # Check tab
             if hasattr(self, 'accounts_table'):
                 self.load_accounts_to_table()
+        elif index == 3:  # Log tab (Nhật Ký)
+            # Sync log when switching to log tab
+            if hasattr(self, 'sync_log_to_viewer'):
+                QTimer.singleShot(0, self.sync_log_to_viewer)
     
     def load_accounts_to_table(self):
         """Load accounts into the table."""
@@ -1424,7 +1492,7 @@ class MainWindow(QMainWindow):
         for idx, proxy in enumerate(self.worker_manager.proxy_handler.proxy_list):
             result = self.worker_manager.proxy_handler.test_proxy(proxy)
             
-            if result["success"]:
+            if result.get("success", False):
                 live_proxies.append(proxy)
             else:
                 dead_proxies.append(proxy)

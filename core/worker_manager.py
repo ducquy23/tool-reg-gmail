@@ -30,6 +30,7 @@ class RegistrationWorker(threading.Thread):
     def run(self):
         """Execute the registration task."""
         try:
+            print(f"Worker {self.task_id} starting registration for {self.data.get('username', 'unknown')}")
             # Create isolated session for this task
             self.session = MockSession()
             self.service = RegistrationService(self.session, self.proxy_handler)
@@ -37,24 +38,39 @@ class RegistrationWorker(threading.Thread):
             # Execute registration
             result = self.service.register(self.data, self.use_proxy)
             
+            print(f"Worker {self.task_id} completed, success: {result.get('success')}, message: {result.get('message')}")
+            
             # Callback with result
             if self.callback:
-                self.callback(self.task_id, result)
+                try:
+                    self.callback(self.task_id, result)
+                    print(f"Worker {self.task_id} callback executed")
+                except Exception as e:
+                    print(f"Error in callback for task {self.task_id}: {e}")
+                    import traceback
+                    traceback.print_exc()
         
         except Exception as e:
+            print(f"Exception in worker {self.task_id}: {e}")
+            import traceback
+            traceback.print_exc()
             if self.callback:
-                self.callback(self.task_id, {
-                    "success": False,
-                    "message": f"Error: {str(e)}",
-                    "steps": [],
-                    "session_id": None
-                })
+                try:
+                    self.callback(self.task_id, {
+                        "success": False,
+                        "message": f"Error: {str(e)}",
+                        "steps": [],
+                        "session_id": None
+                    })
+                except Exception as callback_error:
+                    print(f"Error in error callback: {callback_error}")
         
         finally:
             # Cleanup session
             if self.session:
                 self.session.clear()
                 self.session = None
+            print(f"Worker {self.task_id} finished")
     
     def stop(self):
         """Stop the worker (graceful shutdown)."""
