@@ -734,29 +734,41 @@ class MainWindow(QMainWindow):
     
     def on_batch_task_complete(self, task_id: int, result: Dict, index: int, total: int, email: str, password: str):
         """Handle batch task completion."""
+        print(f"on_batch_task_complete called: task_id={task_id}, index={index}, success={result.get('success')}")
         # Use QTimer.singleShot to safely update UI from worker thread
         # Create a proper closure to capture variables
         def update_ui():
-            self._update_ui_after_task(result, index, total, email, password)
+            try:
+                self._update_ui_after_task(result, index, total, email, password)
+            except Exception as e:
+                print(f"Error in update_ui: {e}")
+                import traceback
+                traceback.print_exc()
         QTimer.singleShot(0, update_ui)
     
     def _update_ui_after_task(self, result: Dict, index: int, total: int, email: str, password: str):
         """Update UI after task completion (called from main thread)."""
         try:
-            print(f"Updating UI for index {index}, result success: {result.get('success')}")
-            self.log_output.log_registering(index, total, email)
+            print(f"Updating UI for index {index}, result success: {result.get('success')}, message: {result.get('message')}")
             
-            if result["success"]:
-                self.log_output.log_success(password)
+            # Log registering
+            if hasattr(self, 'log_output'):
+                self.log_output.log_registering(index, total, email)
+            
+            if result.get("success"):
+                if hasattr(self, 'log_output'):
+                    self.log_output.log_success(password)
                 self.results.append({
                     "index": index,
                     "email": email,
                     "password": password,
                     "status": "success"
                 })
+                print(f"Added success result for {email}")
             else:
                 reason = result.get("message", "Lỗi Proxy/Verify")
-                self.log_output.log_failed(reason)
+                if hasattr(self, 'log_output'):
+                    self.log_output.log_failed(reason)
                 self.results.append({
                     "index": index,
                     "email": email,
@@ -764,11 +776,13 @@ class MainWindow(QMainWindow):
                     "status": "failed",
                     "error": reason
                 })
+                print(f"Added failed result for {email}: {reason}")
             
             # Update progress
             completed = len([r for r in self.results if r.get("status") == "success"])
             progress = int((len(self.results) / total) * 100) if total > 0 else 0
-            self.progress_bar.setValue(progress)
+            if hasattr(self, 'progress_bar'):
+                self.progress_bar.setValue(progress)
             
             print(f"Progress: {len(self.results)}/{total} results, {completed} successful")
             
